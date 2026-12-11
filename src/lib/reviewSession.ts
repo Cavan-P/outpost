@@ -7,7 +7,7 @@ import { allOpenings } from './custom'
 import { buildReport, type MistakePuzzle } from './gameAnalysis'
 import { getGames, myGames } from './games'
 import { isDuePuzzle } from './ownPuzzles'
-import { getProgress, isDue, progressOf, type NodeStat } from './progress'
+import { getProgress, isDue, isShelved, progressOf, type NodeStat } from './progress'
 import { PUZZLES, type Puzzle } from './puzzles'
 import { flipOpening, getTree, userDecisionNodes, type TreeNode } from './tree'
 
@@ -28,6 +28,7 @@ export function dueItems(): { def: OpeningDef; node: TreeNode; stat?: NodeStat }
   const now = Date.now()
   const out: { def: OpeningDef; node: TreeNode; stat?: NodeStat }[] = []
   for (const base of allOpenings()) {
+    if (isShelved(base.id)) continue // shelved openings stay out of the daily review
     for (const def of [base, flipOpening(base)]) {
       const p = getProgress(def.id)
       if (!Object.keys(p.nodes).length) continue // only openings you've practiced
@@ -42,6 +43,7 @@ export function dueItems(): { def: OpeningDef; node: TreeNode; stat?: NodeStat }
 
 /** An opening counts as studied if you've practiced it (either side) or walked a line in Learn. */
 function studied(openingId: string) {
+  if (isShelved(openingId)) return false
   return [openingId, `${openingId}~flip`].some((id) => {
     const p = getProgress(id)
     return Object.keys(p.nodes).length > 0 || p.learned.length > 0

@@ -140,7 +140,8 @@ export function mergeProgress(l: Record<string, OpeningProgress>, r: Record<stri
     }
     const nodes: Record<string, NodeStat> = { ...rp.nodes }
     for (const [k, s] of Object.entries(lp.nodes)) nodes[k] = nodes[k] ? mergeNode(s, nodes[k]) : s
-    out[id] = { nodes, learned: [...new Set([...(rp.learned ?? []), ...(lp.learned ?? [])])] }
+    const shelf = (lp.shelf?.at ?? 0) >= (rp.shelf?.at ?? 0) ? lp.shelf : rp.shelf
+    out[id] = { nodes, learned: [...new Set([...(rp.learned ?? []), ...(lp.learned ?? [])])], ...(shelf ? { shelf } : {}) }
   }
   return out
 }

@@ -122,5 +122,11 @@ check('added lines from both devices combine', em.lines.budapest?.length === 2)
 check('a line removed on one device stays removed', !em.lines.london)
 check('older snapshots without additions still merge', merge(clone(synced), eA, base).ext?.lines.budapest?.length === 1)
 
+// shelving: the most recent shelve / bring-back wins across devices
+const sA = { ...clone(synced), progress: { ...clone(synced).progress, kg: { nodes: {}, learned: [], shelf: { on: true, at: 200 } } } }
+const sB = { ...clone(synced), progress: { ...clone(synced).progress, kg: { nodes: {}, learned: [], shelf: { on: false, at: 100 } } } }
+check('newer shelve wins', merge(sA, sB, base).progress.kg.shelf?.on === true)
+check('newer bring-back wins', merge({ ...sB, progress: { ...sB.progress, kg: { ...sB.progress.kg, shelf: { on: false, at: 300 } } } }, sA, base).progress.kg.shelf?.on === false)
+
 console.log(fails ? `\n${fails} failed` : '\nall passed')
 process.exit(fails ? 1 : 0)

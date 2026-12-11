@@ -17,6 +17,8 @@ export interface NodeStat {
 export interface OpeningProgress {
   nodes: Record<string, NodeStat>
   learned: string[] // leaf ids walked through in Learn mode
+  /** Shelved: kept but out of your repertoire (no daily review, not on the home list). `at` lets sync pick the latest change. */
+  shelf?: { on: boolean; at: number }
 }
 
 const MIN = 60_000
@@ -107,12 +109,12 @@ function save(key: string, value: unknown) {
 
 export function getProgress(openingId: string): OpeningProgress {
   const p = load<Store>(KEY, {})[openingId]
-  return { nodes: p?.nodes ?? {}, learned: p?.learned ?? [] }
+  return { nodes: p?.nodes ?? {}, learned: p?.learned ?? [], shelf: p?.shelf }
 }
 
 function update(openingId: string, fn: (p: OpeningProgress) => void) {
   const store = load<Store>(KEY, {})
-  const p = { nodes: store[openingId]?.nodes ?? {}, learned: store[openingId]?.learned ?? [] }
+  const p: OpeningProgress = { nodes: store[openingId]?.nodes ?? {}, learned: store[openingId]?.learned ?? [], shelf: store[openingId]?.shelf }
   fn(p)
   store[openingId] = p
   save(KEY, store)
@@ -217,6 +219,61 @@ export function resetProgress(openingId: string) {
   delete store[openingId]
   save(KEY, store)
   notifyProgressChanged()
+}
+
+// ───────────── shelving & resetting ─────────────
+// An opening's two sides (play it / face it) are stored as `id` and `id~flip`; shelving and
+// resetting from the home page act on both. Medals already earned live in the profile and are kept.
+
+const baseId = (id: string) => id.replace(/~flip$/, '')
+const sidesOf = (id: string) => [baseId(id), `${baseId(id)}~flip`]
+
+/** Is this opening (either side) shelved? */
+export function isShelved(openingId: string) {
+  return sidesOf(openingId).some((id) => getProgress(id).shelf?.on)
+}
+
+/** Shelve (or bring back) an opening: its progress is kept, but it leaves your repertoire and daily review. */
+export function setShelved(openingId: string, on: boolean) {
+  const store = load<Store>(KEY, {})
+  const at = Date.now()
+  const ids = sidesOf(openingId)
+  const present = ids.filter((id) => store[id])
+  for (const id of present.length ? present : [ids[0]]) store[id] = { nodes: store[id]?.nodes ?? {}, learned: store[id]?.learned ?? [], shelf: { on, at } }
+  save(KEY, store)
+  notifyProgressChanged()
+}
+
+/** Wipe an opening's practice progress on both sides (medals in your profile stay). */
+export function resetOpening(openingId: string) {
+  const store = load<Store>(KEY, {})
+  for (const id of sidesOf(openingId)) delete store[id]
+  save(KEY, store)
+  notifyProgressChanged()
+}
+
+/** Wipe progress for every opening. Puzzles from your own games are kept, and so are medals and achievements. */
+export function resetAllOpenings() {
+  const store = load<Store>(KEY, {})
+  for (const id of Object.keys(store)) if (!id.startsWith('#')) delete store[id]
+  save(KEY, store)
+  notifyProgressChanged()
+}
+
+/** Shelve every opening you've started: a clean slate on the home page and in daily review, nothing lost. */
+export function shelveAll() {
+  const store = load<Store>(KEY, {})
+  const at = Date.now()
+  for (const [id, p] of Object.entries(store)) if (!id.startsWith('#')) store[id] = { ...p, shelf: { on: true, at } }
+  save(KEY, store)
+  notifyProgressChanged()
+}
+
+/** How many openings (both sides count as one) have progress, and how many of those are shelved. */
+export function openingCounts() {
+  const store = load<Store>(KEY, {})
+  const ids = new Set(Object.keys(store).filter((id) => !id.startsWith('#')).map(baseId))
+  return { total: ids.size, shelved: [...ids].filter(isShelved).length }
 }
 
 /** Human-friendly "in 4 min" / "in 2 h" / "in 3 days". */

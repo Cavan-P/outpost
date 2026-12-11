@@ -23,7 +23,7 @@ import { LeaderboardSettings } from './components/LeaderboardUI'
 import { startBoardPosting } from './lib/leaderboard'
 import { startAutoSync } from './lib/sync'
 import { useExtensionsVersion } from './lib/extensions'
-import { useProgressVersion } from './lib/progress'
+import { isShelved, openingCounts, resetAllOpenings, setShelved, shelveAll, useProgressVersion } from './lib/progress'
 import { isCollectible, isUnlocked } from './lib/meta'
 import { getGames, myGames } from './lib/games'
 import { PUZZLES } from './lib/puzzles'
@@ -118,6 +118,14 @@ export default function App() {
                 ))}
               </ul>
             </details>
+            {isShelved(opening.id) && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl bg-zinc-900/60 px-4 py-2.5 text-sm ring-1 ring-white/10">
+                <span className="text-zinc-300">This opening is shelved — your progress is kept, but it's out of your repertoire and daily review.</span>
+                <button className="btn-secondary !py-1 text-xs" onClick={() => setShelved(opening.id, false)}>
+                  Bring it back
+                </button>
+              </div>
+            )}
             {opening.flipped && (
               <p className="text-sm text-sky-200/80">
                 You're on the receiving end: the trainer plays {opening.name} against you, and the book moves for you are the defenses covered by these lines. Moves marked ? or ?? are traps — don't fall for them.
@@ -141,6 +149,28 @@ export default function App() {
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
       <Toasts />
     </>
+  )
+}
+
+function OpeningsSettings() {
+  useProgressVersion()
+  const { total, shelved } = openingCounts()
+  const active = total - shelved
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="text-zinc-400">
+        {total ? `${active} opening${active === 1 ? '' : 's'} in your repertoire${shelved ? `, ${shelved} shelved` : ''}.` : 'No opening progress yet.'} Shelve or reset single openings from the ⋯ menu on their cards.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-secondary" disabled={!active} onClick={() => confirm(`Shelve all ${active} openings?\n\nThey leave your home page and daily review, but progress and medals are kept — bring any of them back whenever you like.`) && shelveAll()}>
+          Shelve all
+        </button>
+        <button className="btn-secondary !text-red-300" disabled={!total} onClick={() => confirm(`Reset progress for all ${total} openings?\n\nEvery position goes back to new. This can't be undone. Medals, achievements and XP you've earned are kept.`) && resetAllOpenings()}>
+          Reset all openings…
+        </button>
+      </div>
+      <p className="text-xs text-zinc-500">Shelving keeps everything and can be undone. Resetting wipes practice stats for good; earned medals and achievements stay.</p>
+    </div>
   )
 }
 
@@ -233,6 +263,9 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
 
         {section('Leaderboards')}
         <LeaderboardSettings />
+
+        {section('Openings')}
+        <OpeningsSettings />
 
         {section('Training')}
         <label className="block space-y-1">

@@ -8,7 +8,7 @@ import { allOpenings } from '../lib/custom'
 import { getPlayEngine, scoreValue, uciToSan } from '../lib/engine'
 import { games, getExplorer } from '../lib/explorer'
 import { addToSet, award, best, count, useProfile } from '../lib/game'
-import { getProgress, isDue, medalOf, progressOf, recordAnswer, type OpeningProgress } from '../lib/progress'
+import { getProgress, isDue, isShelved, medalOf, progressOf, recordAnswer, type OpeningProgress } from '../lib/progress'
 import { reviewMove } from '../lib/review'
 import { bookMoves, flipOpening, getTree, isMistake, leavesUnder, moveLabel, sideToMove, userDecisionNodes, type OpeningTree, type TreeNode } from '../lib/tree'
 import { DrillShell } from './training/shared'
@@ -472,7 +472,7 @@ function blitzPool(): BlitzPos[] {
     const p = getProgress(def.id)
     for (const node of userDecisionNodes(tree)) {
       all.push({ def, node })
-      if (p.nodes[node.id]) out.push({ def, node })
+      if (p.nodes[node.id] && !isShelved(def.id)) out.push({ def, node })
     }
   }
   return out.length >= 10 ? out : all.filter((x) => x.node.ply <= 8)

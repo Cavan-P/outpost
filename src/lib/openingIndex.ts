@@ -2,7 +2,7 @@ import { Chess } from 'chess.js'
 import type { OpeningDef } from '../data/openings'
 import { allOpenings } from './custom'
 import { getExtensions } from './extensions'
-import { getProgress, medalOf } from './progress'
+import { getProgress, isShelved, medalOf } from './progress'
 import { flipOpening, getTree, userDecisionNodes, type OpeningTree, type TreeNode } from './tree'
 import type { ImportedGame } from './games'
 
@@ -41,6 +41,7 @@ export const openingsAt = (fen: string) => positionIndex().get(posKey(fen)) ?? [
 
 /** Has the trainee worked on this tree at all? */
 export function practiced(tree: OpeningTree) {
+  if (isShelved(tree.def.id)) return false // shelved = not in your repertoire any more
   const p = getProgress(tree.def.id)
   return Object.keys(p.nodes).length > 0 || p.learned.length > 0
 }

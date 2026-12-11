@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import type { OpeningDef } from '../data/openings'
 import { allOpenings, useCustomOpenings } from '../lib/custom'
-import { getProgress, isDue, isMastered, medalOf, nextMedalHint, progressOf } from '../lib/progress'
+import { getProgress, isDue, isMastered, isShelved, medalOf, nextMedalHint, progressOf, resetOpening, setShelved, useProgressVersion } from '../lib/progress'
 import { MedalBadge } from '../components/GameUI'
+import { getProfile, MEDALS } from '../lib/game'
 import { openingOfWeek, weekBounds } from '../lib/weekly'
 import { getTree, isMistake, userDecisionNodes, type OpeningTree, type TreeNode } from '../lib/tree'
 import { MiniBoard } from '../components/MiniBoard'
@@ -11,7 +12,7 @@ import { OpeningFinder } from './OpeningFinder'
 import { CoveragePanel } from '../components/CoveragePanel'
 
 type Style = 'all' | 'gambit' | 'solid' | 'aggressive' | 'trappy' | 'dubious'
-type Status = 'all' | 'started' | 'due' | 'new' | 'medal'
+type Status = 'all' | 'started' | 'due' | 'new' | 'medal' | 'shelved'
 type First = 'any' | 'e4' | 'd4' | 'other'
 type Sort = 'recommended' | 'name' | 'recent' | 'due' | 'least' | 'most' | 'lines' | 'eco'
 type SideFilter = 'any' | 'w' | 'b'
@@ -42,6 +43,7 @@ const STATUSES: { id: Status; label: string }[] = [
   { id: 'due', label: 'Due for review' },
   { id: 'new', label: 'Not started' },
   { id: 'medal', label: 'Medal earned' },
+  { id: 'shelved', label: 'Shelved' },
 ]
 
 const sideName = (s: 'w' | 'b') => (s === 'w' ? 'White' : 'Black')
@@ -58,6 +60,10 @@ interface Stats {
   due: number
   last: number
   started: boolean
+  /** set aside: progress kept, but out of your repertoire and the daily review */
+  shelved: boolean
+  /** best medal ever earned (either side) — kept in your profile even after a reset */
+  bestMedal: number
   /** the position after the main line's first ~10 moves, for the card thumbnail */
   fen: string
   lastUci?: string
@@ -84,6 +90,8 @@ function statsOf(def: OpeningDef): Stats {
   for (const s of Object.values(p.nodes)) last = Math.max(last, s.last)
   const seen = t.leaves.filter((l) => p.learned.includes(l.id)).length
   const main = mainLine(t)
+  const shelved = isShelved(def.id)
+  const medals = getProfile().medals ?? {}
   return {
     def,
     lines: t.leaves.length,
@@ -92,9 +100,11 @@ function statsOf(def: OpeningDef): Stats {
     progress: decisions.reduce((sum, n) => sum + progressOf(p.nodes[n.id]), 0) / Math.max(1, decisions.length),
     medal: medalOf(decisions.map((n) => n.id), p, now),
     medalHint: nextMedalHint(decisions.map((n) => n.id), p, now),
-    due: decisions.filter((n) => p.nodes[n.id] && isDue(p.nodes[n.id], now)).length,
+    due: shelved ? 0 : decisions.filter((n) => p.nodes[n.id] && isDue(p.nodes[n.id], now)).length,
     last,
     started: last > 0 || seen > 0,
+    shelved,
+    bestMedal: Math.max(medals[def.id] ?? 0, medals[`${def.id}~flip`] ?? 0),
     fen: main.fen,
     lastUci: main.uci || undefined,
     first: t.root.children[0]?.san ?? '',
@@ -132,17 +142,22 @@ export function Library({ onOpen, finder }: { onOpen: Open; finder?: string[] })
 
   const custom = useCustomOpenings()
   const extVersion = useExtensionsVersion()
-  const all = useMemo(() => allOpenings().map(statsOf), [custom, extVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+  const progressVersion = useProgressVersion() // shelving / resetting re-renders the list
+  const all = useMemo(() => allOpenings().map(statsOf), [custom, extVersion, progressVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [showShelved, setShowShelved] = useState(false)
   const q = query.trim().toLowerCase()
   const list = all.filter((s) => {
     const o = s.def
     if (side !== 'any' && o.side !== side) return false
     if (style === 'dubious' && !o.tags.some((t) => t === 'dubious' || t === 'meme' || t === 'offbeat')) return false
     if (style !== 'all' && style !== 'dubious' && !o.tags.includes(style)) return false
+    if (status === 'shelved') {
+      if (!s.shelved) return false
+    } else if (status !== 'all' && s.shelved) return false // shelved openings only show under "Shelved"
     if (status === 'started' && !s.started) return false
     if (status === 'new' && s.started) return false
     if (status === 'due' && !s.due) return false
-    if (status === 'medal' && !s.medal) return false
+    if (status === 'medal' && !s.medal && !s.bestMedal) return false
     if (first === 'e4' && s.first !== 'e4') return false
     if (first === 'd4' && s.first !== 'd4') return false
     if (first === 'other' && ['e4', 'd4'].includes(s.first)) return false
@@ -162,11 +177,13 @@ export function Library({ onOpen, finder }: { onOpen: Open; finder?: string[] })
 
   // With no status filter, split into "your repertoire" and "explore" so studied openings never get buried.
   const grouped = status === 'all'
-  const mine = grouped ? list.filter((s) => s.started) : list
-  const rest = grouped ? list.filter((s) => !s.started) : []
+  const mine = grouped ? list.filter((s) => s.started && !s.shelved) : list
+  const rest = grouped ? list.filter((s) => !s.started && !s.shelved) : []
+  const shelvedList = grouped ? list.filter((s) => s.shelved) : []
   const dueTotal = all.reduce((n, s) => n + s.due, 0)
   const activeFilters = [status !== 'all', style !== 'all', first !== 'any'].filter(Boolean).length
-  const startedCount = all.filter((s) => s.started).length
+  const startedCount = all.filter((s) => s.started && !s.shelved).length
+  const shelvedCount = all.filter((s) => s.shelved).length
 
   const chip = (active: boolean) => `chip !px-2.5 !py-0.5 text-xs ${active ? 'chip-active' : ''}`
   const renderList = (items: Stats[]) =>
@@ -191,7 +208,7 @@ export function Library({ onOpen, finder }: { onOpen: Open; finder?: string[] })
           <p className="text-xs uppercase tracking-[0.25em] text-brand-400">Repertoire</p>
           <h1 className="mt-1 text-3xl font-bold text-zinc-50">Openings</h1>
           <p className="mt-1 text-sm text-zinc-500">
-            {all.length} openings · {startedCount} in your repertoire{dueTotal ? ` · ${dueTotal} positions due` : ''}
+            {all.length} openings · {startedCount} in your repertoire{shelvedCount ? ` · ${shelvedCount} shelved` : ''}{dueTotal ? ` · ${dueTotal} position${dueTotal === 1 ? '' : 's'} due` : ''}
           </p>
         </div>
       </header>
@@ -283,6 +300,18 @@ export function Library({ onOpen, finder }: { onOpen: Open; finder?: string[] })
         </section>
       )}
 
+      {shelvedList.length > 0 && (
+        <section className="space-y-3">
+          <button className="flex w-full items-baseline gap-3 text-left text-xs font-semibold uppercase tracking-widest text-zinc-400 hover:text-zinc-200" onClick={() => setShowShelved((v) => !v)}>
+            Shelved {showShelved ? '▴' : '▾'}
+            <span className="font-normal normal-case tracking-normal text-zinc-600">
+              {shelvedList.length} opening{shelvedList.length === 1 ? '' : 's'} set aside — progress and medals kept, left out of your daily review
+            </span>
+          </button>
+          {showShelved && renderList(shelvedList)}
+        </section>
+      )}
+
       {rest.length > 0 && (
         <section className="space-y-3">
           <h2 className="flex items-baseline gap-3 text-xs font-semibold uppercase tracking-widest text-zinc-400">
@@ -291,6 +320,7 @@ export function Library({ onOpen, finder }: { onOpen: Open; finder?: string[] })
           {renderList(rest)}
         </section>
       )}
+
       </>
       )}
     </div>
@@ -326,18 +356,21 @@ function Card({ s, onOpen }: { s: Stats; onOpen: Open }) {
   const pct = Math.round(s.progress * 100)
   const kind = o.tags.filter((t) => ['gambit', 'solid', 'aggressive', 'trappy', 'dubious', 'custom'].includes(t)).slice(0, 1)
   return (
-    <article className="group flex flex-col overflow-hidden rounded-xl ring-1 ring-white/5 transition hover:ring-white/20" title={o.summary}>
-      <button className="relative block" onClick={() => onOpen(o.id, s.started ? 'practice' : 'learn', false)} aria-label={`${s.started ? 'Practice' : 'Learn'} ${o.name}`}>
+    <article className={`group relative flex flex-col rounded-xl ring-1 ring-white/5 transition hover:ring-white/20 ${s.shelved ? 'opacity-70 hover:opacity-100' : ''}`} title={o.summary}>
+      <button className="relative block overflow-hidden rounded-t-xl" onClick={() => onOpen(o.id, s.started ? 'practice' : 'learn', false)} aria-label={`${s.started ? 'Practice' : 'Learn'} ${o.name}`}>
         <MiniBoard fen={s.fen} orientation={o.side === 'w' ? 'white' : 'black'} lastMove={s.lastUci} />
         <span className="absolute left-1.5 top-1.5 flex gap-1">
           {s.due > 0 && <span className="rounded bg-brand-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">{s.due} due</span>}
         </span>
         <span className="absolute right-1.5 top-1.5">
-          <MedalBadge tier={s.medal} title={s.medalHint} />
+          <Medal s={s} />
         </span>
       </button>
       <div className="flex flex-1 flex-col gap-1.5 p-3">
-        <h2 className="line-clamp-2 text-sm font-medium leading-snug text-zinc-50">{o.name}</h2>
+        <div className="flex items-start gap-1">
+          <h2 className="line-clamp-2 flex-1 text-sm font-medium leading-snug text-zinc-50">{o.name}</h2>
+          <Manage s={s} />
+        </div>
         <p className="text-[10px] uppercase tracking-[0.14em] text-zinc-500">
           {o.side === 'w' ? '♔' : '♚'} {o.eco || 'custom'} · {s.lines} lines{kind.length ? ` · ${kind[0]}` : ''}
         </p>
@@ -349,7 +382,12 @@ function Card({ s, onOpen }: { s: Stats; onOpen: Open }) {
           <span className="text-[10px] tabular-nums text-zinc-500">{pct}%</span>
         </div>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-          <button className="font-medium text-brand-400 hover:text-brand-300 hover:underline" onClick={() => onOpen(o.id, 'practice', false)}>
+          {s.shelved && (
+            <button className="font-medium text-emerald-400 hover:underline" onClick={() => setShelved(o.id, false)} title="Back into your repertoire and daily review">
+              Bring back
+            </button>
+          )}
+          <button className={`font-medium hover:underline ${s.shelved ? 'text-zinc-300 hover:text-zinc-50' : 'text-brand-400 hover:text-brand-300'}`} onClick={() => onOpen(o.id, 'practice', false)}>
             Practice
           </button>
           <button className="text-zinc-300 hover:text-zinc-50 hover:underline" onClick={() => onOpen(o.id, 'learn', false)}>
@@ -368,12 +406,15 @@ function Row({ s, onOpen }: { s: Stats; onOpen: Open }) {
   const o = s.def
   const pct = Math.round(s.progress * 100)
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-white/[0.02]">
+    <div className={`relative flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-white/[0.02] ${s.shelved ? 'opacity-70 hover:opacity-100' : ''}`}>
       <div className="w-12 shrink-0">
         <MiniBoard fen={s.fen} orientation={o.side === 'w' ? 'white' : 'black'} />
       </div>
       <div className="min-w-0 flex-1 basis-48">
-        <p className="flex items-center gap-2 truncate font-medium text-zinc-100">{o.name} <MedalBadge tier={s.medal} title={s.medalHint} /></p>
+        <p className="flex items-center gap-2 truncate font-medium text-zinc-100">
+          {o.name} <Medal s={s} />
+          {s.shelved && <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-wider text-zinc-400">shelved</span>}
+        </p>
         <p className="text-xs text-zinc-500">
           {o.side === 'w' ? '♔ White' : '♚ Black'} · {o.eco} · {s.lines} lines{s.due ? <span className="text-amber-300"> · {s.due} due</span> : null}
         </p>
@@ -384,7 +425,12 @@ function Row({ s, onOpen }: { s: Stats; onOpen: Open }) {
         </div>
         <p className="mt-1 text-[11px] text-zinc-500">{pct}%</p>
       </div>
-      <div className="flex gap-1.5">
+      <div className="flex items-center gap-1.5">
+        {s.shelved && (
+          <button className="btn-secondary !px-2.5 !py-1 text-xs !text-emerald-300" onClick={() => setShelved(o.id, false)}>
+            Bring back
+          </button>
+        )}
         <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => onOpen(o.id, 'learn', false)}>
           Learn
         </button>
@@ -394,7 +440,64 @@ function Row({ s, onOpen }: { s: Stats; onOpen: Open }) {
         <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => onOpen(o.id, 'learn', true)} title="Train the defense against it">
           Face it
         </button>
+        <Manage s={s} inRow />
       </div>
+    </div>
+  )
+}
+
+/** The current medal; if it has faded (or progress was reset), the best one you earned, dimmed. */
+function Medal({ s }: { s: Stats }) {
+  if (s.medal && !s.shelved) return <MedalBadge tier={s.medal} title={s.medalHint} />
+  if (!s.bestMedal) return null
+  const name = MEDALS.find((m) => m.tier === s.bestMedal)?.name
+  return (
+    <span className="opacity-60">
+      <MedalBadge tier={s.bestMedal} title={`Best earned: ${name} — kept in your profile. ${s.shelved ? 'Bring the opening back to keep training it.' : s.medalHint}`} />
+    </span>
+  )
+}
+
+/** "⋯" menu on a card: shelve / bring back / reset. Only for openings you've started. */
+function Manage({ s, inRow }: { s: Stats; inRow?: boolean }) {
+  const [open, setOpen] = useState(false)
+  if (!s.started && !s.shelved) return null
+  const o = s.def
+  const item = 'block w-full px-3 py-1.5 text-left text-xs hover:bg-white/5'
+  return (
+    // the menu is positioned against the card / row (not this button), so it never spills off-screen
+    <div className="shrink-0">
+      <button className="rounded px-1.5 text-sm leading-5 text-zinc-500 hover:bg-white/5 hover:text-zinc-200" onClick={() => setOpen((v) => !v)} aria-label={`Manage ${o.name}`} title="Shelve or reset">
+        ⋯
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+          <div className={`absolute z-30 mt-1 overflow-hidden rounded-lg bg-zinc-900 py-1 shadow-xl ring-1 ring-white/10 ${inRow ? 'right-2 top-full w-60' : 'inset-x-1'}`}>
+            {s.shelved ? (
+              <button className={`${item} text-emerald-300`} onClick={() => setShelved(o.id, false)}>
+                Bring back to repertoire
+                <span className="block text-[11px] text-zinc-500">Its positions return to your daily review</span>
+              </button>
+            ) : (
+              <button className={`${item} text-zinc-200`} onClick={() => { setShelved(o.id, true); setOpen(false) }}>
+                Shelve
+                <span className="block text-[11px] text-zinc-500">Hide it and drop it from daily review. Progress and medals are kept.</span>
+              </button>
+            )}
+            <button
+              className={`${item} text-red-300`}
+              onClick={() => {
+                setOpen(false)
+                if (confirm(`Reset all progress for ${o.name} (both sides)?\n\nThis can't be undone. Medals you've already earned stay in your profile.`)) resetOpening(o.id)
+              }}
+            >
+              Reset progress…
+              <span className="block text-[11px] text-zinc-500">Start it from scratch. Earned medals stay.</span>
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
